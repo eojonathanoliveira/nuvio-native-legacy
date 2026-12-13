@@ -688,6 +688,79 @@ static void faixasLinhaTexto(const char *p, const char *fim, char *audio, unsign
     p = q;
   }
 }
+static int faixasLinhaEhLegenda(const char *p, const char *fim) {
+  while (p < fim && isspace((unsigned char)*p)) p++;
+  if ((size_t)(fim - p) >= 3 && !strncasecmp(p, "sub", 3)) return 1;
+  if ((size_t)(fim - p) >= 7 && !strncasecmp(p, "legenda", 7)) return 1;
+  if ((size_t)(fim - p) >= strlen("📝") && !memcmp(p, "📝", strlen("📝"))) return 1;
+  return 0;
+}
+static void faixasFallbackLinha(const char *p, const char *fim, char *audio, unsigned tam) {
+  if (faixasLinhaEhLegenda(p, fim)) return;
+  static const struct { const char *emoji, *idioma; } bandeiras[] = {
+    {"🇧🇷", "Portuguese (Brazil)"}, {"🇵🇹", "Portuguese"},
+    {"🇺🇸", "English"}, {"🇬🇧", "English"}, {"🇪🇸", "Spanish"},
+    {"🇫🇷", "French"}, {"🇩🇪", "German"}, {"🇮🇹", "Italian"},
+    {"🇯🇵", "Japanese"}, {"🇰🇷", "Korean"}
+  };
+  static const struct { const char *tok, *idioma; } termos[] = {
+    {"brazilian portuguese", "Portuguese (Brazil)"},
+    {"portuguese", "Portuguese"},
+    {"português", "Portuguese"},
+    {"pt-br", "Portuguese (Brazil)"},
+    {"ptbr", "Portuguese (Brazil)"},
+    {"dublado", "Portuguese (Brazil)"},
+    {"english", "English"},
+    {"spanish", "Spanish"}
+  };
+  for (const char *q = p; q < fim;) {
+    int achou = 0;
+    for (unsigned k = 0; k < sizeof bandeiras / sizeof *bandeiras; k++) {
+      size_t n = strlen(bandeiras[k].emoji);
+      if ((size_t)(fim - q) >= n && !memcmp(q, bandeiras[k].emoji, n)) {
+        faixaIdiomaAdicionar(audio, tam, bandeiras[k].idioma, bandeiras[k].idioma + strlen(bandeiras[k].idioma));
+        q += n; achou = 1; break;
+      }
+    }
+    if (achou) continue;
+    int iniOk = (q == p || !isalnum((unsigned char)q[-1]));
+    if (iniOk) {
+      for (unsigned k = 0; k < sizeof termos / sizeof *termos; k++) {
+        size_t n = strlen(termos[k].tok);
+        if ((size_t)(fim - q) >= n && !strncasecmp(q, termos[k].tok, n) &&
+            (q + n == fim || !isalnum((unsigned char)q[n]))) {
+          faixaIdiomaAdicionar(audio, tam, termos[k].idioma, termos[k].idioma + strlen(termos[k].idioma));
+          q += n; achou = 1; break;
+        }
+      }
+    }
+    if (!achou) q++;
+  }
+}
+static void faixasFallbackTexto(const char *obj, const char *fim, const char *campo, Stream *s) {
+  if (s->audioIdiomas[0]) return;
+  const char *v = valorRaiz(obj, fim, campo), *f;
+  char texto[2048], json[sizeof texto + 16], audio[sizeof s->audioIdiomas] = "";
+  if (!v || !(f = faixasFimTexto(v, fim)) || (size_t)(f - v - 2) >= sizeof texto) return;
+  const char *apos = faixasEspacos(f, fim);
+  if (apos >= fim || (*apos != ',' && *apos != '}')) return;
+  size_t n = (size_t)(f - v);
+  memcpy(json, "{\"v\":", 5);
+  memcpy(json + 5, v, n);
+  json[n + 5] = '}'; json[n + 6] = 0;
+  for (size_t k = 6; k < n + 4; k++) if (json[k] == '\\') {
+    if (json[++k] == 'r') json[k] = 'n';
+  }
+  if (!js_texto_linhas(json, json + n + 6, "v", texto, sizeof texto) ||
+      !faixasUtf8((const unsigned char *)texto)) return;
+  for (const char *p = texto; *p;) {
+    const char *q = p;
+    while (*q && *q != '\n' && *q != '\r') q++;
+    faixasFallbackLinha(p, q, audio, sizeof audio);
+    p = *q ? q + 1 : q;
+  }
+  if (audio[0]) memcpy(s->audioIdiomas, audio, sizeof audio);
+}
 static void faixasCampoTexto(const char *obj, const char *fim, const char *campo, Stream *s) {
   if (s->audioIdiomas[0] && s->legendaIdiomas[0]) return;
   const char *v = valorRaiz(obj, fim, campo), *f;
@@ -778,6 +851,8 @@ static void metadadosFaixas(const char *obj, const char *fim, Stream *s) {
   // provedor, filename, filtro de idiomas ou faixas descobertas pelo player.
   faixasCampoTexto(obj, fim, "description", s);
   faixasCampoTexto(obj, fim, "title", s);
+  if (!s->audioIdiomas[0]) faixasFallbackTexto(obj, fim, "description", s);
+  if (!s->audioIdiomas[0]) faixasFallbackTexto(obj, fim, "title", s);
 }
 
 // Decimal integers only, parsed without double rounding. Numeric strings
